@@ -71,6 +71,7 @@ class MainActivity : Activity() {
         }
         card.addView(input, LinearLayout.LayoutParams(-1, -2))
 
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val paste = Button(this).apply {
             text = "Panodan yapıştır"; isAllCaps = false; setTextColor(0xFF833AB4.toInt())
             background = rounded(0xFFF3E9FA.toInt(), 14)
@@ -80,7 +81,19 @@ class MainActivity : Activity() {
                 if (!t.isNullOrBlank()) input.setText(t)
             }
         }
-        card.addView(paste, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(12) })
+        val clear = Button(this).apply {
+            text = "Panoyu temizle"; isAllCaps = false; setTextColor(0xFFD32F2F.toInt())
+            background = rounded(0xFFFDECEA.toInt(), 14)
+            setOnClickListener {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.clearPrimaryClip()
+                input.setText("")
+                status.text = "Pano ve bağlantı alanı temizlendi."
+            }
+        }
+        row.addView(paste, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(6) })
+        row.addView(clear, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(6) })
+        card.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
 
         btn = Button(this).apply {
             text = "İndir"; isAllCaps = false; textSize = 17f; setTextColor(Color.WHITE)
@@ -119,7 +132,8 @@ class MainActivity : Activity() {
     private fun ui(block: () -> Unit) = runOnUiThread(block)
 
     private fun startDownload() {
-        val link = input.text.toString().trim()
+        val raw = input.text.toString().trim()
+        val link = extractLink(raw) ?: raw
         if (!link.contains("instagram.com")) {
             status.text = "Geçerli bir Instagram bağlantısı gir."; return
         }
@@ -153,13 +167,42 @@ class MainActivity : Activity() {
     }
 
     private fun unescape(s: String) = s
-        .replace("\\u0026", "&").replace("\\/", "/").replace("&amp;", "&")
+        .replace("\\\\u0026", "&").replace("\\u0026", "&")
+        .replace("\\\\/", "/").replace("\\/", "/").replace("&amp;", "&")
+
+    private fun extractLink(text: String): String? =
+        Regex("https?://\\S*instagram\\.com/\\S+").find(text)?.value
+
+    private fun shortcode(link: String): String? =
+        Regex("instagram\\.com/(?:[\\w.]+/)?(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)")
+            .find(link)?.groupValues?.get(1)
+
+    private fun fetch(url: String): String? = try {
+        val c = open(url)
+        if (c.responseCode != 200) null else c.inputStream.bufferedReader().readText()
+    } catch (e: Exception) { null }
+
+    private fun parseVideo(html: String): String? {
+        Regex("video_url\\\\*\"\\s*:\\s*\\\\*\"(https:.+?)\\\\*\"").find(html)
+            ?.let { return unescape(it.groupValues[1]) }
+        Regex("property=\"og:video(?::secure_url)?\"\\s+content=\"([^\"]+)\"").find(html)
+            ?.let { return unescape(it.groupValues[1]) }
+        Regex("<video[^>]+src=\"([^\"]+)\"").find(html)
+            ?.let { return unescape(it.groupValues[1]) }
+        return null
+    }
 
     private fun findVideoUrl(link: String): String? {
-        val html = open(link).inputStream.bufferedReader().readText()
-        Regex("\"video_url\":\"([^\"]+)\"").find(html)?.let { return unescape(it.groupValues[1]) }
-        Regex("property=\"og:video(?::secure_url)?\"\\s+content=\"([^\"]+)\"")
-            .find(html)?.let { return unescape(it.groupValues[1]) }
+        val code = shortcode(link)
+        val urls = mutableListOf<String>()
+        if (code != null) {
+            urls += "https://www.instagram.com/p/$code/embed/captioned/"
+            urls += "https://www.instagram.com/reel/$code/embed/"
+        }
+        urls += link
+        for (u in urls) {
+            fetch(u)?.let { parseVideo(it) }?.let { return it }
+        }
         return null
     }
 
